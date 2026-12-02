@@ -169,35 +169,38 @@ def _record_fields(cursor: Any, kind: str, media_id: int, details: Dict[str, Any
                    device: str, trust_empty: bool = True, source: str = "capture") -> None:
     """Record the field groups this type has. An empty value replaces held data only if trusted."""
     stored = read_state(cursor, media_id)
-    held = {} if trust_empty else stored
     first = not stored
     # a first capture is a change only when it carries data seen live
     seeded = first and source == "sweep"
+    for group, values, empty in _groups_to_record(kind, details, {} if trust_empty else stored):
+        record_prior_state(cursor, media_id, group, values, stored, device)
+        record_group(cursor, media_id, group, values, when, device, source,
+                     baseline=seeded or (first and empty))
+
+
+def _groups_to_record(kind: str, details: Dict[str, Any],
+                      held: Dict[str, Any]) -> List[Tuple[str, tuple, bool]]:
+    """Pick the groups Kodi reports a value for or held data lacks, flagging the empty ones."""
+    groups: List[Tuple[str, tuple, bool]] = []
     if kind in _WATCHABLE:
-        playcount = details.get("playcount") or 0
-        if playcount or not (held.get("playcount") or 0):
+        if details.get("playcount") or not held.get("playcount"):
             watched = (details.get("playcount"), details.get("lastplayed") or None)
-            record_prior_state(cursor, media_id, "playcount_changed", watched, stored, device)
-            record_group(cursor, media_id, "playcount_changed", watched, when, device, source,
-                         baseline=seeded or (first and not any(watched)))
+            groups.append(("playcount_changed", watched, not any(watched)))
         resume = details.get("resume") or {}
         position = resume.get("position") or 0.0
-        if position or not (held.get("resume_position") or 0.0):
+        if position or not held.get("resume_position"):
             stopped = (position, resume.get("total", 0.0),
                        short_file(details.get("file") or "") if position else None)
-            record_prior_state(cursor, media_id, "resume_changed", stopped, stored, device)
-            record_group(cursor, media_id, "resume_changed", stopped, when, device, source,
-                         baseline=seeded or (first and not position))
+            groups.append(("resume_changed", stopped, not position))
     rating = details.get("userrating") or 0
-    if rating or not (held.get("userrating") or 0):
-        record_prior_state(cursor, media_id, "userrating_changed", (rating,), stored, device)
-        record_group(cursor, media_id, "userrating_changed", (rating,), when, device, source,
-                     baseline=seeded or (first and not rating))
+    if rating or not held.get("userrating"):
+        groups.append(("userrating_changed", (rating,), not rating))
+    return groups
 
 
 def sweep(cursor: Any, stamp: Optional[int] = None,
           should_stop: Optional[Callable[[], bool]] = None) -> Dict[str, int]:
-    """Back up the library, merging copies, committing per item; count records whose item moved."""
+    """Sweep the library, merging copies, committing per item; count swept and moved items."""
     when = stamp_now() if stamp is None else stamp
     device = device_id()
     shows: Dict[int, int] = {}
@@ -209,32 +212,31 @@ def sweep(cursor: Any, stamp: Optional[int] = None,
         for details in list_items(kind):
             if should_stop and should_stop():
                 return counts
-            dbid = details.get(kind + "id")
-            if not dbid:
-                continue
-            if not _worth_keeping(cursor, kind, details):
-                if kind == "tvshow":
-                    unread[dbid] = details
-                continue
             media_id = _resolve_swept(cursor, kind, details, shows, unread)
             if media_id is None:
                 continue
-            if kind == "tvshow":
-                shows[dbid] = media_id
-            if media_id not in seen and _dbid_changed(cursor, media_id, dbid):
+            if media_id not in seen and _dbid_changed(cursor, media_id, details[kind + "id"]):
                 counts["moved"] += 1
             seen.add(media_id)
             cursor.connection.commit()
             swept.append((media_id, details))
-        merged = _merge_copies(swept) if kind in _WATCHABLE else {}
-        for media_id, details in swept:
-            if should_stop and should_stop():
-                return counts
-            details = dict(details, **merged.get(media_id, {}))
-            _record_fields(cursor, kind, media_id, details, when, device, False, "sweep")
-            cursor.connection.commit()
+        if not _record_swept(cursor, kind, swept, when, device, should_stop):
+            return counts
         counts[kind] = len(swept)
     return counts
+
+
+def _record_swept(cursor: Any, kind: str, swept: List[Tuple[int, Dict[str, Any]]], when: int,
+                  device: str, should_stop: Optional[Callable[[], bool]]) -> bool:
+    """Record each swept item's fields, copies merged, committing per item; False if stopped."""
+    merged = _merge_copies(swept) if kind in _WATCHABLE else {}
+    for media_id, details in swept:
+        if should_stop and should_stop():
+            return False
+        details = dict(details, **merged.get(media_id, {}))
+        _record_fields(cursor, kind, media_id, details, when, device, False, "sweep")
+        cursor.connection.commit()
+    return True
 
 
 def _merge_copies(swept: List[Tuple[int, Dict[str, Any]]]) -> Dict[int, Dict[str, Any]]:
@@ -249,23 +251,40 @@ def _merge_copies(swept: List[Tuple[int, Dict[str, Any]]]) -> Dict[int, Dict[str
 
 def _resolve_swept(cursor: Any, kind: str, details: Dict[str, Any], shows: Dict[int, int],
                    unread: Dict[int, Dict[str, Any]]) -> Optional[int]:
-    """Resolve one swept item, adding its show to the map when its first episode comes up."""
+    """Resolve a swept item worth keeping, or None; other shows wait for an episode."""
+    dbid = details.get(kind + "id")
+    if not dbid:
+        return None
+    if not _worth_keeping(cursor, kind, details):
+        if kind == "tvshow":
+            unread[dbid] = details
+        return None
     ids = details.get("uniqueid") or {}
     title = details.get("title") or ""
     if kind == "movie":
         return resolve_movie(cursor, ids, title, details.get("year"))
     if kind == "tvshow":
-        return resolve_show(cursor, ids, title, details.get("year"))
-    tvshowid = details.get("tvshowid") or 0
-    parent = shows.get(tvshowid)
+        media_id = resolve_show(cursor, ids, title, details.get("year"))
+        if media_id is not None:
+            shows[dbid] = media_id
+        return media_id
+    parent = _swept_show(cursor, details.get("tvshowid") or 0, shows, unread)
     if parent is None:
-        show = unread.pop(tvshowid, None)
-        if not show:
-            return None
-        parent = resolve_show(cursor, show.get("uniqueid") or {}, show.get("title") or "",
-                              show.get("year"))
-        if parent is None:
-            return None
-        shows[tvshowid] = parent
+        return None
     return resolve_episode(cursor, parent, ids, details.get("season", 0),
                            details.get("episode", 0), title)
+
+
+def _swept_show(cursor: Any, tvshowid: int, shows: Dict[int, int],
+                unread: Dict[int, Dict[str, Any]]) -> Optional[int]:
+    """Find an episode's show record, resolving a waiting show the first time it is needed."""
+    if tvshowid in shows:
+        return shows[tvshowid]
+    show = unread.pop(tvshowid, None)
+    if not show:
+        return None
+    parent = resolve_show(cursor, show.get("uniqueid") or {}, show.get("title") or "",
+                          show.get("year"))
+    if parent is not None:
+        shows[tvshowid] = parent
+    return parent
