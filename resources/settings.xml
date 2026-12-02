@@ -51,6 +51,9 @@
 					<constraints>
 						<allowempty>true</allowempty>
 						<writable>true</writable>
+						<sources>
+							<source>files</source>
+						</sources>
 					</constraints>
 					<dependencies>
 						<dependency type="enable" setting="sync">true</dependency>
