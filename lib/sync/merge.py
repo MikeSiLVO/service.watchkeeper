@@ -3,7 +3,7 @@
 import os
 import sqlite3
 import tempfile
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import xbmcvfs
 
@@ -25,14 +25,10 @@ def merge_database(cursor: Any, path: str,
     shows, held, ids = _read_store(path)
     counts = {"items": 0, "changed": 0, "new": 0}
     before: Dict[int, dict] = {}
-    ours: Dict[int, int] = {}
     ours_device = device_id()
+    ours = _map_shows(cursor, shows, ids)
     newest = 0
     width = len(STATE_FIELDS) + 1
-    for media_id, name, year in shows:
-        here = resolve_show(cursor, ids.get(media_id) or {}, name or "", year)
-        if here is not None:
-            ours[media_id] = here
     for row in held:
         theirs = dict(zip(STATE_FIELDS + ("device",), row[7:7 + width]))
         seen = dict(zip(GROUPS, row[7 + width:]))
@@ -47,12 +43,7 @@ def merge_database(cursor: Any, path: str,
         stored = read_state(cursor, media_id)
         if not stored:
             counts["new"] += 1
-        for group, fields in STATE_GROUPS:
-            stamp = theirs.get(group)
-            # a state they only found on first look never replaces one we hold
-            if not stamp or (not seen[group] and stored.get(group)):
-                continue
-            values = tuple(theirs.get(field) for field in fields)
+        for group, fields, values, stamp in _groups_to_take(theirs, seen, stored):
             record_prior_state(cursor, media_id, group, values, stored, ours_device)
             if record_group(cursor, media_id, group, values, stamp, theirs.get("device") or "",
                             "import", batch, baseline=not seen[group]):
@@ -62,6 +53,29 @@ def merge_database(cursor: Any, path: str,
                     group, tuple(stored.get(field) for field in fields))
     advance_stamp(newest)
     return counts, before
+
+
+def _map_shows(cursor: Any, shows: list, ids: Dict[int, Dict[str, str]]) -> Dict[int, int]:
+    """Map their show records to ours, adding any show new to us."""
+    ours: Dict[int, int] = {}
+    for media_id, name, year in shows:
+        here = resolve_show(cursor, ids.get(media_id) or {}, name or "", year)
+        if here is not None:
+            ours[media_id] = here
+    return ours
+
+
+def _groups_to_take(theirs: Dict[str, Any], seen: Dict[str, Any],
+                    stored: Dict[str, Any]) -> List[Tuple[str, tuple, tuple, int]]:
+    """Pick the groups they stamped that may replace ours, with their fields, values and stamp."""
+    taken = []
+    for group, fields in STATE_GROUPS:
+        stamp = theirs.get(group)
+        # a state they only found on first look never replaces one we hold
+        if not stamp or (not seen[group] and stored.get(group)):
+            continue
+        taken.append((group, fields, tuple(theirs.get(field) for field in fields), stamp))
+    return taken
 
 
 def local_copy(path: str) -> str:
