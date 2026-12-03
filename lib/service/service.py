@@ -77,23 +77,8 @@ def main() -> None:
 
 def drain(queue: Queue) -> None:
     """Drain the queue: mark removals, note a settled library or an ended video, capture a batch."""
-    global _rebuilding, _settled, _played_at
-    removals = []
-    while True:
-        try:
-            method, data = queue.get_nowait()
-        except Empty:
-            break
-        item = announced_item(method, data)
-        if item is not None:
-            _pending[item] = None
-        gone = removed_item(method, data)
-        if gone is not None:
-            removals.append(gone)
-        if library_settled(method):
-            _settled = True
-        if method == "Player.OnStop":
-            _played_at = time.monotonic()
+    global _rebuilding
+    removals = _read_queue(queue)
     if not _pending and not removals:
         return
     shows = {}
@@ -122,6 +107,27 @@ def drain(queue: Queue) -> None:
                 del _pending[(kind, dbid)]
     except DatabaseBusy:
         log("database busy, {0} items held for the next pass".format(len(_pending)))
+
+
+def _read_queue(queue: Queue) -> list:
+    """Read queue: hold items to capture, note settled library or ended video, return removals."""
+    global _settled, _played_at
+    removals = []
+    while True:
+        try:
+            method, data = queue.get_nowait()
+        except Empty:
+            return removals
+        item = announced_item(method, data)
+        if item is not None:
+            _pending[item] = None
+        gone = removed_item(method, data)
+        if gone is not None:
+            removals.append(gone)
+        if library_settled(method):
+            _settled = True
+        if method == "Player.OnStop":
+            _played_at = time.monotonic()
 
 
 def fill_due() -> bool:
