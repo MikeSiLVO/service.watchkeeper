@@ -38,27 +38,35 @@ def note_change() -> None:
 
 def keep_in_step(should_stop: Callable[[], bool]) -> None:
     """Keep in step with the other installs, reading, restoring and writing as each falls due."""
-    global _folder, _next_check, _write_at, _version
+    global _write_at
     now = time.time()
-    if now >= _next_check:
-        _next_check = now + CHECK_INTERVAL
-        folder = _shared_folder()
-        if folder != _folder:
-            _folder, _write_at = folder, now
-            _seen.clear()
-            _before.clear()
-        if _folder:
-            _read_theirs(_folder)
-            version = data_version()
-            # the Programs script and context menu write the store without telling us
-            if version != _version:
-                _version, _write_at = version, _write_at or now
+    _check_folder(now)
     if not _folder:
         return
     if _before and not should_stop() and not holder():
         _restore_theirs(should_stop)
     if _write_at and now >= _write_at:
         _write_at = 0.0 if _write_ours(_folder) else now + CHECK_INTERVAL
+
+
+def _check_folder(now: float) -> None:
+    """Check the shared folder when due: reset on a new one, read theirs, note store writes."""
+    global _folder, _next_check, _write_at, _version
+    if now < _next_check:
+        return
+    _next_check = now + CHECK_INTERVAL
+    folder = _shared_folder()
+    if folder != _folder:
+        _folder, _write_at = folder, now
+        _seen.clear()
+        _before.clear()
+    if not _folder:
+        return
+    _read_theirs(_folder)
+    version = data_version()
+    # the Programs script and context menu write the store without telling us
+    if version != _version:
+        _version, _write_at = version, _write_at or now
 
 
 def _shared_folder() -> str:
