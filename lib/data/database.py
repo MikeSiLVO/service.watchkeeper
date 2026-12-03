@@ -260,14 +260,18 @@ def undoable_restores(cursor: sqlite3.Cursor, limit: int = 20) -> list:
     return cursor.fetchall()
 
 
-def batch_rows(cursor: sqlite3.Cursor, batch: int, source: str = "library") -> list:
-    """List one side of a restore: what the library held before, or what we wrote."""
+def batch_rows(cursor: sqlite3.Cursor, batch: int,
+               source: str = "library") -> Dict[int, Dict[str, tuple]]:
+    """List one side of a restore by item and group: what the library held, or what we wrote."""
     cursor.execute(
         "SELECT media_id, field_group, {0} FROM history "
         "WHERE batch = ? AND source = ? ORDER BY id".format(", ".join(VALUE_FIELDS)),
         (batch, source),
     )
-    return cursor.fetchall()
+    rows: Dict[int, Dict[str, tuple]] = {}
+    for row in cursor.fetchall():
+        rows.setdefault(row[0], {})[row[1]] = row[2:]
+    return rows
 
 
 def media_row(cursor: sqlite3.Cursor, media_id: int) -> Optional[tuple]:

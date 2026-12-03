@@ -335,13 +335,9 @@ def restore_library(cursor: Any, on_step: Optional[Callable[[int, int, str], boo
 
 def undo_batch(cursor: Any, batch: int,
                on_step: Optional[Callable[[int, int, str], bool]] = None) -> Dict[str, int]:
-    """Put back what the library held before one restore, as a restore of its own, item by item."""
-    wanted: Dict[int, Dict[str, tuple]] = {}
-    for row in batch_rows(cursor, batch):
-        wanted.setdefault(row[0], {})[row[1]] = row[2:]
-    replacing: Dict[int, Dict[str, tuple]] = {}
-    for row in batch_rows(cursor, batch, "restore"):
-        replacing.setdefault(row[0], {})[row[1]] = row[2:]
+    """Undo one restore item by item, putting back what the library held as a new restore."""
+    wanted = batch_rows(cursor, batch)
+    replacing = batch_rows(cursor, batch, "restore")
     undoing = next_batch(cursor)
     counts = {"restored": 0, "checked": 0}
     for index, (media_id, groups) in enumerate(wanted.items()):
@@ -357,28 +353,41 @@ def undo_batch(cursor: Any, batch: int,
             log("skipping undo of record {0}, {1} dbid {2} is now another title".format(
                 media_id, kind, dbid))
             continue
-        params: Dict[str, Any] = {}
-        for group, values in groups.items():
-            params.update(_params_from_row(group, values))
-        if kind in _NO_RESUME:
-            params.pop("resume", None)
-        params[kind + "id"] = dbid
-        if request(SET_METHOD[kind], **params) is None:
-            log("could not undo {0} dbid {1}".format(kind, dbid))
+        if not _put_back(kind, dbid, groups):
             continue
         counts["restored"] += 1
-        stamp, device = stamp_now(), device_id()
-        for group, values in groups.items():
-            was = replacing.get(media_id, {}).get(group)
-            if was is not None:
-                append_history(cursor, media_id, group, _values_from_row(group, was), stamp,
-                               device, "library", undoing)
-            append_history(cursor, media_id, group, _values_from_row(group, values), stamp, device,
-                           "restore", undoing)
+        _record_undo(cursor, media_id, groups, replacing.get(media_id, {}), undoing)
         cursor.connection.commit()
     log("undid restore {0}, putting back {1} of {2} items".format(
         batch, counts["restored"], counts["checked"]))
     return counts
+
+
+def _put_back(kind: str, dbid: int, groups: Dict[str, tuple]) -> bool:
+    """Put recorded field groups back on a library item; False when Kodi refuses the write."""
+    params: Dict[str, Any] = {}
+    for group, values in groups.items():
+        params.update(_params_from_row(group, values))
+    if kind in _NO_RESUME:
+        params.pop("resume", None)
+    params[kind + "id"] = dbid
+    if request(SET_METHOD[kind], **params) is None:
+        log("could not undo {0} dbid {1}".format(kind, dbid))
+        return False
+    return True
+
+
+def _record_undo(cursor: Any, media_id: int, groups: Dict[str, tuple],
+                 held: Dict[str, tuple], batch: int) -> None:
+    """Record what the library held and what the undo wrote, under one batch."""
+    stamp, device = stamp_now(), device_id()
+    for group, values in groups.items():
+        was = held.get(group)
+        if was is not None:
+            append_history(cursor, media_id, group, _values_from_row(group, was), stamp, device,
+                           "library", batch)
+        append_history(cursor, media_id, group, _values_from_row(group, values), stamp, device,
+                       "restore", batch)
 
 
 def restore_merged(cursor: Any, before: Dict[int, dict], batch: Optional[int] = None,
