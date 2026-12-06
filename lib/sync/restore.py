@@ -3,7 +3,7 @@
 from typing import Any, Callable, Dict, NamedTuple, Optional, Set
 
 from lib.data.database import (append_history, batch_rows, clear_rebuilt, group_fields, media_row,
-                               next_batch, note_dbid, read_state, stamp_now)
+                               next_batch, note_dbid, read_state, record_group, stamp_now)
 from lib.data.schema import VALUE_FIELDS
 from lib.kodi.client import log, request
 from lib.kodi.utilities import device_id
@@ -231,7 +231,7 @@ def _log_shared_record(run: "Run", kind: str, dbid: int, media_id: int,
 
 def restore_state(cursor: Any, kind: str, details: Dict[str, Any], state: Dict[str, Any],
                   batch: Optional[int] = None) -> Optional[str]:
-    """Restore an earlier state of this item over whatever the library holds now."""
+    """Restore an earlier state of this item over whatever the library holds now, and hold it."""
     dbid = details.get(kind + "id")
     media_id = find_record(cursor, kind, details)
     if not dbid or media_id is None:
@@ -239,12 +239,12 @@ def restore_state(cursor: Any, kind: str, details: Dict[str, Any], state: Dict[s
     changes = plan(state, details, True)
     if kind in _NO_RESUME:
         changes.pop("resume", None)
-    return _write(cursor, kind, dbid, media_id, details, changes, batch)
+    return _write(cursor, kind, dbid, media_id, details, changes, batch, hold=True)
 
 
 def _write(cursor: Any, kind: str, dbid: int, media_id: int, details: Dict[str, Any],
-           changes: Dict[str, Any], batch: Optional[int]) -> Optional[str]:
-    """Write planned changes into the library and record the before and after."""
+           changes: Dict[str, Any], batch: Optional[int], hold: bool = False) -> Optional[str]:
+    """Write planned changes to the library, record before and after, hold a user's pick."""
     if not changes:
         return None
     params = dict(changes)
@@ -255,7 +255,7 @@ def _write(cursor: Any, kind: str, dbid: int, media_id: int, details: Dict[str, 
         log("could not restore {0} \"{1}\" (dbid {2})".format(kind, title, dbid))
         return None
     if batch is not None:
-        _record_restore(cursor, media_id, details, changes, batch)
+        _record_restore(cursor, media_id, details, changes, batch, hold)
     written = summarize(changes)
     log("restored {0} \"{1}\" (dbid {2}): {3}\n  matched record {4} {5}\n  library ids {6}".format(
         kind, title, dbid, moved, media_id, _spell_record(cursor, media_id),
@@ -288,15 +288,23 @@ def _before_and_after(details: Dict[str, Any], changes: Dict[str, Any]) -> str:
 
 
 def _record_restore(cursor: Any, media_id: int, details: Dict[str, Any],
-                    changes: Dict[str, Any], batch: int) -> None:
-    """Record what the library held and what we wrote, under one batch."""
+                    changes: Dict[str, Any], batch: int, hold: bool = False) -> None:
+    """Record what the library held and what we wrote, under one batch; a user's pick is held."""
     stamp, device = stamp_now(), device_id()
     after = dict(details, **changes)
     for group in {_GROUP_OF[field] for field in changes}:
         append_history(cursor, media_id, group, _values_from_details(group, details), stamp, device,
                        "library", batch)
-        append_history(cursor, media_id, group, _values_from_details(group, after), stamp, device,
-                       "restore", batch)
+        _record_written(cursor, media_id, group, _values_from_details(group, after), stamp, device,
+                        batch, hold)
+
+
+def _record_written(cursor: Any, media_id: int, group: str, values: tuple, stamp: int,
+                    device: str, batch: int, hold: bool) -> None:
+    """Record what a restore wrote, also as held data for a user's pick."""
+    if hold and record_group(cursor, media_id, group, values, stamp, device, "restore", batch):
+        return
+    append_history(cursor, media_id, group, values, stamp, device, "restore", batch)
 
 
 def _values_from_details(group: str, details: Dict[str, Any]) -> tuple:
@@ -379,15 +387,15 @@ def _put_back(kind: str, dbid: int, groups: Dict[str, tuple]) -> bool:
 
 def _record_undo(cursor: Any, media_id: int, groups: Dict[str, tuple],
                  held: Dict[str, tuple], batch: int) -> None:
-    """Record what the library held and what the undo wrote, under one batch."""
+    """Record what the library held and what the undo wrote, now held, under one batch."""
     stamp, device = stamp_now(), device_id()
     for group, values in groups.items():
         was = held.get(group)
         if was is not None:
             append_history(cursor, media_id, group, _values_from_row(group, was), stamp, device,
                            "library", batch)
-        append_history(cursor, media_id, group, _values_from_row(group, values), stamp, device,
-                       "restore", batch)
+        _record_written(cursor, media_id, group, _values_from_row(group, values), stamp, device,
+                        batch, True)
 
 
 def restore_merged(cursor: Any, before: Dict[int, dict], batch: Optional[int] = None,
