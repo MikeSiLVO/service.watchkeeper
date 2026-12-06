@@ -183,7 +183,7 @@ def _groups_to_record(kind: str, details: Dict[str, Any],
     """Pick the groups Kodi reports a value for or held data lacks, flagging the empty ones."""
     groups: List[Tuple[str, tuple, bool]] = []
     if kind in _WATCHABLE:
-        if details.get("playcount") or not held.get("playcount"):
+        if not _clears_watched(details, held):
             watched = (details.get("playcount"), details.get("lastplayed") or None)
             groups.append(("playcount_changed", watched, not any(watched)))
         resume = details.get("resume") or {}
@@ -196,6 +196,14 @@ def _groups_to_record(kind: str, details: Dict[str, Any],
     if rating or not held.get("userrating"):
         groups.append(("userrating_changed", (rating,), not rating))
     return groups
+
+
+def _clears_watched(details: Dict[str, Any], held: Dict[str, Any]) -> bool:
+    """True when Kodi reports no play count but held data has a count, or a date Kodi lacks."""
+    if details.get("playcount"):
+        return False
+    lost_date = held.get("lastplayed") and not details.get("lastplayed")
+    return bool(held.get("playcount") or lost_date)
 
 
 def sweep(cursor: Any, stamp: Optional[int] = None,
