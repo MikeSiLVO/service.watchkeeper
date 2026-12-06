@@ -212,7 +212,9 @@ def restore_details(cursor: Any, kind: str, details: Dict[str, Any], force: bool
         changes = _plan_changes(cursor, kind, media_id, details, force, run) if details else {}
     written = _write(cursor, kind, dbid, media_id, details, changes, run.batch)
     if run.filling:
-        note_dbid(cursor, media_id, dbid)
+        # the sweep keeps the first copy's id, any other makes every sweep see it move
+        if (run.claimed or {}).get(media_id, dbid) == dbid:
+            note_dbid(cursor, media_id, dbid)
         clear_rebuilt(cursor, media_id)
     cursor.connection.commit()
     return written
