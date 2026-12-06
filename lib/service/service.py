@@ -18,6 +18,7 @@ from lib.kodi.utilities import database_path, wait_for_kodi_ready
 from lib.sync.backup import (backup_item, library_settled, announced_item,
                              removed_item, sweep)
 from lib.sync.folder import keep_in_step, note_change
+from lib.sync.merge import discard_leftovers
 from lib.sync.restore import restore_library
 
 DRAIN_INTERVAL = 1.0
@@ -72,8 +73,6 @@ _looked_at = float("-inf")
 def main() -> None:
     """Open the database; capture announcements, fill, sweep and sync until Kodi stops."""
     global _settled, _next_sweep
-    from lib.sync.merge import discard_leftovers
-
     path = database_path()
     open_database(path)
     discard_leftovers()

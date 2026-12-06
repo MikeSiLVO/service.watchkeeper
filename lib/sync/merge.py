@@ -2,7 +2,6 @@
 
 import os
 import sqlite3
-import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -83,6 +82,8 @@ def _groups_to_take(theirs: Dict[str, Any], seen: Dict[str, Any],
 
 def local_copy(path: str) -> str:
     """Copy a file into the addon folder under a name of its own, or return empty on failure."""
+    import tempfile
+
     handle, target = tempfile.mkstemp(".db", INCOMING, os.path.dirname(database_path()))
     os.close(handle)
     if not xbmcvfs.copy(path, target):
