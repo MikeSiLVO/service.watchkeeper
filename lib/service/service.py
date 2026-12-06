@@ -70,7 +70,7 @@ _looked_at = float("-inf")
 
 
 def main() -> None:
-    """Open the database and capture announcements until Kodi asks the service to stop."""
+    """Open the database; capture announcements, fill, sweep and sync until Kodi stops."""
     global _settled, _next_sweep
     from lib.sync.merge import discard_leftovers
 
@@ -99,8 +99,9 @@ def main() -> None:
                 if sweep_due():
                     run_sweep(lambda: listener.abortRequested() or watching())
                 if not _pending and not xbmc.getCondVisibility(PLAYING):
-                    keep_in_step(lambda: listener.abortRequested() or watching(),
-                                 _sync_hold.allows)
+                    # a merge that added records needs a fill to place them
+                    _settled |= keep_in_step(lambda: listener.abortRequested() or watching(),
+                                             _sync_hold.allows)
             except Exception:
                 import traceback
                 log("drain failed\n" + traceback.format_exc(), xbmc.LOGERROR)

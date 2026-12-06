@@ -11,7 +11,7 @@ from lib.kodi.client import log
 from lib.kodi.dialogs import choose_file, choose_folder, confirm, notify, progress, text
 from lib.kodi.slot import WAIT, SlotTaken, claim
 from lib.sync.merge import discard, local_copy, merge_database
-from lib.sync.restore import restore_merged
+from lib.sync.restore import restore_library, restore_merged
 
 TRANSFER_NAME = "watchkeeper-{0}.db"
 IMPORTING = "the import"
@@ -68,5 +68,7 @@ def _import(picked: str, incoming: str) -> None:
         counts["changed"], counts["items"], counts["new"], picked))
     if before:
         with progress(text(32007)) as bar, get_db() as cursor:
-            restore_merged(cursor, before, batch, bar.step)
+            # records new to us have no library id yet, only a walk of the library finds them
+            if restore_merged(cursor, before, batch, bar.step)["unplaced"]:
+                restore_library(cursor, bar.step, batch=batch, filling=True)
     notify(text(32042).format(counts["changed"], counts["items"]))

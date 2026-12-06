@@ -392,14 +392,17 @@ def _record_undo(cursor: Any, media_id: int, groups: Dict[str, tuple],
 
 def restore_merged(cursor: Any, before: Dict[int, dict], batch: Optional[int] = None,
                    on_step: Optional[Callable[[int, int, str], bool]] = None) -> Dict[str, int]:
-    """Restore what a merge changed, wherever the library still holds what we held before it."""
-    counts = {"restored": 0, "checked": 0}
+    """Restore merged changes where Kodi holds what we held; count records with no library id."""
+    counts = {"restored": 0, "checked": 0, "unplaced": 0}
     for index, (media_id, groups) in enumerate(before.items()):
         if on_step and not on_step(index, len(before), ""):
             break
         counts["checked"] += 1
         item = media_row(cursor, media_id)
-        if not item or not item[1]:
+        if not item:
+            continue
+        if not item[1]:
+            counts["unplaced"] += 1
             continue
         kind, dbid = item
         details = read_details(kind, dbid)
@@ -409,8 +412,8 @@ def restore_merged(cursor: Any, before: Dict[int, dict], batch: Optional[int] = 
         if _write(cursor, kind, dbid, media_id, details, changes, batch):
             counts["restored"] += 1
         cursor.connection.commit()
-    log("restored {0} of {1} items another install changed".format(
-        counts["restored"], counts["checked"]))
+    log("restored {0} of {1} items another install changed, {2} still to find in the library"
+        .format(counts["restored"], counts["checked"], counts["unplaced"]))
     return counts
 
 

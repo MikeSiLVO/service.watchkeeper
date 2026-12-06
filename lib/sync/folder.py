@@ -37,17 +37,19 @@ def note_change() -> None:
     _write_at = time.time() + WRITE_DELAY
 
 
-def keep_in_step(should_stop: Callable[[], bool], may_restore: Callable[[], bool]) -> None:
-    """Keep in step with the other installs, reading, restoring and writing as each falls due."""
+def keep_in_step(should_stop: Callable[[], bool], may_restore: Callable[[], bool]) -> bool:
+    """Keep in step with the other installs as each step falls due; True if a fill should follow."""
     global _write_at
     now = time.time()
     _check_folder(now)
     if not _folder:
-        return
+        return False
+    fill = False
     if _before and not should_stop() and not holder() and may_restore():
-        _restore_theirs(should_stop)
+        fill = _restore_theirs(should_stop)
     if _write_at and now >= _write_at:
         _write_at = 0.0 if _write_ours(_folder) else now + CHECK_INTERVAL
+    return fill
 
 
 def _check_folder(now: float) -> None:
@@ -155,8 +157,8 @@ def _merge_file(path: str) -> bool:
     return True
 
 
-def _restore_theirs(should_stop: Callable[[], bool]) -> None:
-    """Restore what the other installs changed; anything not reached waits for the next pass."""
+def _restore_theirs(should_stop: Callable[[], bool]) -> bool:
+    """Restore what other installs changed; True when records new to this library need a fill."""
     connection = new_connection()
     try:
         with claim(SYNCING):
@@ -166,12 +168,14 @@ def _restore_theirs(should_stop: Callable[[], bool]) -> None:
             connection.commit()
         if counts["checked"] == len(_before):
             _before.clear()
+        return counts["unplaced"] > 0
     except SlotTaken as taken:
         log("not restoring merged changes, {0} is writing".format(taken))
     except sqlite3.OperationalError:
         log("database locked, restoring merged changes later")
     finally:
         connection.close()
+    return False
 
 
 def _write_ours(folder: str) -> bool:
