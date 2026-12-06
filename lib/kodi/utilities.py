@@ -19,15 +19,20 @@ def database_path() -> str:
 
 
 def device_id() -> str:
-    """Id of this install, stamped on every record it writes, made once and kept in settings."""
+    """Id of this install, stamped on every record it writes and kept in settings."""
     global _device
     if not _device:
-        _device = ADDON.getSetting("device_id")
-    if not _device:
-        import uuid
+        _device = ADDON.getSetting("device_id") or new_device_id()
+    return _device
 
-        _device = uuid.uuid4().hex[:12]
-        ADDON.setSetting("device_id", _device)
+
+def new_device_id() -> str:
+    """Make a new id for this install, at first run or when another install shares the old one."""
+    global _device
+    import uuid
+
+    _device = uuid.uuid4().hex[:12]
+    ADDON.setSetting("device_id", _device)
     return _device
 
 

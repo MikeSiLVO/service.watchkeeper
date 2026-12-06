@@ -12,7 +12,7 @@ from lib.data.database import (copy_database, data_version, holds_same, new_conn
                                next_batch)
 from lib.kodi.client import ADDON_ID, log
 from lib.kodi.slot import SlotTaken, claim, holder, stopping
-from lib.kodi.utilities import database_path, device_id
+from lib.kodi.utilities import database_path, device_id, new_device_id
 from lib.sync.restore import restore_merged
 
 CHECK_INTERVAL = 60.0
@@ -27,6 +27,7 @@ _next_check = 0.0
 _write_at = 0.0
 _version = 0
 _seen: Dict[str, Tuple[int, int]] = {}
+_own: Tuple[int, int] = (0, 0)
 _before: Dict[int, dict] = {}
 
 
@@ -51,13 +52,13 @@ def keep_in_step(should_stop: Callable[[], bool]) -> None:
 
 def _check_folder(now: float) -> None:
     """Check the shared folder when due: reset on a new one, read theirs, note store writes."""
-    global _folder, _next_check, _write_at, _version
+    global _folder, _next_check, _write_at, _version, _own
     if now < _next_check:
         return
     _next_check = now + CHECK_INTERVAL
     folder = _shared_folder()
     if folder != _folder:
-        _folder, _write_at = folder, now
+        _folder, _write_at, _own = folder, now, (0, 0)
         _seen.clear()
         _before.clear()
     if not _folder:
@@ -78,17 +79,50 @@ def _shared_folder() -> str:
 
 
 def _read_theirs(folder: str) -> None:
-    """Read each other install's file that changed since we last read it, and merge it."""
+    """Read each other install's file changed since last read and merge it, after checking ours."""
+    _check_own(folder)
     ours = PREFIX + device_id() + SUFFIX
     _, files = xbmcvfs.listdir(folder)
     for name in files:
         if not name.startswith(PREFIX) or not name.endswith(SUFFIX) or name == ours:
             continue
         path = os.path.join(folder, name)
-        stat = xbmcvfs.Stat(path)
-        mark = (stat.st_size(), stat.st_mtime())
+        mark = _mark(path)
         if _seen.get(name) != mark and _merge_file(path):
             _seen[name] = mark
+
+
+def _check_own(folder: str) -> None:
+    """Check if another install writes our file; if so take a new id and make our write due."""
+    global _own, _write_at
+    from lib.sync.merge import discard, local_copy
+
+    path = os.path.join(folder, PREFIX + device_id() + SUFFIX)
+    if not xbmcvfs.exists(path) or _mark(path) == _own:
+        return
+    outgoing = os.path.join(os.path.dirname(database_path()), OUTGOING_NAME)
+    # a failed write deletes it
+    if not os.path.exists(outgoing):
+        _own = _mark(path)
+        return
+    incoming = local_copy(path)
+    if not incoming:
+        return
+    try:
+        if holds_same(incoming, outgoing):
+            _own = _mark(path)
+            return
+    finally:
+        discard(incoming)
+    log("another install writes {0} too, this one is {1} from now on".format(
+        path, new_device_id()))
+    _own, _write_at = (0, 0), time.time()
+
+
+def _mark(path: str) -> Tuple[int, int]:
+    """Mark a file by its size and modified time, which change whenever it is written."""
+    stat = xbmcvfs.Stat(path)
+    return stat.st_size(), stat.st_mtime()
 
 
 def _merge_file(path: str) -> bool:
@@ -142,6 +176,7 @@ def _restore_theirs(should_stop: Callable[[], bool]) -> None:
 
 def _write_ours(folder: str) -> bool:
     """Write our file into the shared folder unless it already holds the same; False on failure."""
+    global _own
     outgoing = os.path.join(os.path.dirname(database_path()), OUTGOING_NAME)
     target = os.path.join(folder, PREFIX + device_id() + SUFFIX)
     if holds_same(outgoing) and xbmcvfs.exists(target):
@@ -151,6 +186,7 @@ def _write_ours(folder: str) -> bool:
     if xbmcvfs.copy(outgoing, part):
         xbmcvfs.delete(target)
         if xbmcvfs.rename(part, target):
+            _own = _mark(target)
             log("wrote our saved data to {0}".format(target))
             return True
     log("could not write {0}, trying again later".format(target))

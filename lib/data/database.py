@@ -330,9 +330,12 @@ def copy_database(target_path: str) -> None:
             target.close()
 
 
-def holds_same(path: str) -> bool:
-    """True when a database file holds the same user data as ours."""
-    return os.path.exists(path) and _fingerprint(path) == _fingerprint(_path)
+def holds_same(path: str, other: str = "") -> bool:
+    """True when a database file holds the same user data as ours, or as a second file if given."""
+    other = other or _path
+    if not (os.path.exists(path) and os.path.exists(other)):
+        return False
+    return _fingerprint(path) == _fingerprint(other)
 
 
 def data_version() -> int:
