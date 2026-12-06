@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import tempfile
+import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import xbmcvfs
@@ -15,6 +16,8 @@ from lib.sync.matcher import (find_by_ids, resolve_episode, resolve_movie,
                               resolve_show)
 
 GROUPS = tuple(group for group, _ in STATE_GROUPS)
+INCOMING = "incoming-"
+LEFTOVER_AGE = 60 * 60
 _SEEN = ("EXISTS (SELECT 1 FROM history h WHERE h.media_id = m.id AND h.field_group = '{0}' "
          "AND h.stamp = s.{0} AND h.source <> 'held')")
 
@@ -80,13 +83,30 @@ def _groups_to_take(theirs: Dict[str, Any], seen: Dict[str, Any],
 
 def local_copy(path: str) -> str:
     """Copy a file into the addon folder under a name of its own, or return empty on failure."""
-    handle, target = tempfile.mkstemp(".db", "incoming-", os.path.dirname(database_path()))
+    handle, target = tempfile.mkstemp(".db", INCOMING, os.path.dirname(database_path()))
     os.close(handle)
     if not xbmcvfs.copy(path, target):
         log("could not copy {0} into the addon folder".format(path))
         discard(target)
         return ""
     return target
+
+
+def discard_leftovers() -> None:
+    """Discard working copies left behind by a merge Kodi cut off at shutdown."""
+    folder = os.path.dirname(database_path())
+    # an import running in the Programs script holds a fresh one
+    cutoff = time.time() - LEFTOVER_AGE
+    for name in os.listdir(folder):
+        if not name.startswith(INCOMING) or not name.endswith(".db"):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            stale = os.path.getmtime(path) < cutoff
+        except OSError:
+            continue
+        if stale:
+            discard(path)
 
 
 def discard(path: str) -> None:

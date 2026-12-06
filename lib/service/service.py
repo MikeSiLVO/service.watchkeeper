@@ -42,8 +42,11 @@ _looked_at = float("-inf")
 def main() -> None:
     """Open the database and capture announcements until Kodi asks the service to stop."""
     global _settled, _next_sweep
+    from lib.sync.merge import discard_leftovers
+
     path = database_path()
     open_database(path)
+    discard_leftovers()
     held = holdings()
     log("opened {0}".format(path))
     log("holding {0} movies, {1} shows, {2} episodes, {3} with watch history".format(
