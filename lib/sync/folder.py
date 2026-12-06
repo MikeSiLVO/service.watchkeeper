@@ -37,14 +37,14 @@ def note_change() -> None:
     _write_at = time.time() + WRITE_DELAY
 
 
-def keep_in_step(should_stop: Callable[[], bool]) -> None:
+def keep_in_step(should_stop: Callable[[], bool], may_restore: Callable[[], bool]) -> None:
     """Keep in step with the other installs, reading, restoring and writing as each falls due."""
     global _write_at
     now = time.time()
     _check_folder(now)
     if not _folder:
         return
-    if _before and not should_stop() and not holder():
+    if _before and not should_stop() and not holder() and may_restore():
         _restore_theirs(should_stop)
     if _write_at and now >= _write_at:
         _write_at = 0.0 if _write_ours(_folder) else now + CHECK_INTERVAL

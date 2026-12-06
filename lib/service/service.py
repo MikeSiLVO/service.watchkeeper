@@ -30,9 +30,39 @@ BROWSING = "Window.IsActive(videos)"
 PLAYING = "Player.HasVideo"
 FILLING = "the automatic fill"
 
+
+class BrowseHold:
+    """Library writes held back while a video window is open, for up to two minutes."""
+
+    def __init__(self, what: str) -> None:
+        self._what = what
+        self._since = 0.0
+
+    def allows(self, urgent: bool = False) -> bool:
+        """True with no video window open, for a pressing write, or once the wait is over."""
+        if not xbmc.getCondVisibility(BROWSING):
+            self._since = 0.0
+            return True
+        if urgent:
+            return True
+        if not self._since:
+            self._since = time.time()
+            log("holding {0} back, a video window is open".format(self._what))
+            return False
+        if time.time() - self._since < FILL_WAIT:
+            return False
+        self._since = 0.0
+        return True
+
+    def reset(self) -> None:
+        """Reset the wait to its start, as after a video plays."""
+        self._since = 0.0
+
+
 _pending = {}
 _settled = False
-_waiting = 0.0
+_fill_hold = BrowseHold("the fill")
+_sync_hold = BrowseHold("the sync")
 _rebuilding = False
 _next_sweep = 0.0
 _played_at = float("-inf")
@@ -69,7 +99,8 @@ def main() -> None:
                 if sweep_due():
                     run_sweep(lambda: listener.abortRequested() or watching())
                 if not _pending and not xbmc.getCondVisibility(PLAYING):
-                    keep_in_step(lambda: listener.abortRequested() or watching())
+                    keep_in_step(lambda: listener.abortRequested() or watching(),
+                                 _sync_hold.allows)
             except Exception:
                 import traceback
                 log("drain failed\n" + traceback.format_exc(), xbmc.LOGERROR)
@@ -134,28 +165,15 @@ def _read_queue(queue: Queue) -> list:
 
 
 def fill_due() -> bool:
-    """True once the library settled, no video played lately, nobody writes; browsing defers it."""
-    global _waiting
+    """True after library settles, no recent video, no writer; browsing defers all but rebuilds."""
     if not _settled or xbmc.getCondVisibility("Library.IsScanningVideo"):
         return False
     if watching():
-        _waiting = 0.0
+        _fill_hold.reset()
         return False
     if holder():
         return False
-    if not xbmc.getCondVisibility(BROWSING):
-        _waiting = 0.0
-        return True
-    if _rebuilding:
-        return True
-    if not _waiting:
-        _waiting = time.time()
-        log("holding the fill back, a video window is open")
-        return False
-    if time.time() - _waiting < FILL_WAIT:
-        return False
-    _waiting = 0.0
-    return True
+    return _fill_hold.allows(_rebuilding)
 
 
 def watching() -> bool:
