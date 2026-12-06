@@ -92,7 +92,7 @@ def _read_theirs(folder: str) -> None:
 
 
 def _merge_file(path: str) -> bool:
-    """Merge one install's file and hold what it changed for restoring; False if it never copied."""
+    """Merge one install's file and hold what it changed for restoring; False to try it again."""
     from lib.sync.merge import discard, local_copy, merge_database
 
     incoming = local_copy(path)
@@ -105,7 +105,8 @@ def _merge_file(path: str) -> bool:
         connection.commit()
     except sqlite3.Error as error:
         log("could not merge {0}: {1!r}".format(path, error))
-        return True
+        # our own store being locked is worth another try, a bad file is not
+        return "locked" not in str(error)
     finally:
         connection.close()
         discard(incoming)
