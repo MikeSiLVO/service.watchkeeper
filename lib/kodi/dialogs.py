@@ -7,27 +7,25 @@ from typing import Iterator, List, Optional, Sequence
 import xbmc
 import xbmcgui
 
-from lib.kodi.client import ADDON, log
+from lib.kodi.client import ADDON, MONITOR, log
 from lib.kodi.slot import stopping
-
-_MONITOR = xbmc.Monitor()
 
 
 class ProgressDialog(xbmcgui.DialogProgress):
     """Progress dialog that counts a Kodi shutdown as a cancellation."""
 
     def iscanceled(self) -> bool:
-        """True when the user cancelled or Kodi is shutting down."""
-        if _MONITOR.abortRequested():
+        """True when the user canceled or Kodi is shutting down."""
+        if MONITOR.abortRequested():
             log("giving up, Kodi is shutting down")
             return True
         if xbmcgui.DialogProgress.iscanceled(self):
-            log("cancelled by the user")
+            log("canceled by the user")
             return True
         return False
 
     def step(self, index: int, total: int, title: str) -> bool:
-        """Step the bar on. False once cancelled."""
+        """Step the bar on. False once canceled."""
         self.update(int(index * 100 / max(total, 1)), title)
         return not self.iscanceled()
 
@@ -62,7 +60,7 @@ class BackgroundProgress:
         """Step the bar on if it is up; False on shutdown or when another run needs the library."""
         if self._bar is not None:
             self._bar.update(int(index * 100 / max(total, 1)), self.heading, self.message)
-        if _MONITOR.abortRequested():
+        if MONITOR.abortRequested():
             log("giving up, Kodi is shutting down")
             return False
         if stopping():
@@ -134,7 +132,7 @@ def confirm(heading: str, message: str) -> bool:
 
 def choose(heading: str, options: Sequence[str], preselect: int = -1) -> int:
     """Ask the user to choose a label, returning its index or -1 if they back out or Kodi stops."""
-    if _MONITOR.abortRequested():
+    if MONITOR.abortRequested():
         return -1
     chosen = xbmcgui.Dialog().select(heading, list(options), preselect=preselect)
     log("menu \"{0}\": {1}".format(heading, options[chosen] if chosen >= 0 else "closed"))

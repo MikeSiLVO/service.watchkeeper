@@ -8,7 +8,7 @@ from typing import Iterator, Optional
 
 import xbmcgui
 
-from lib.kodi.client import log
+from lib.kodi.client import MONITOR, log
 
 HEARTBEAT = 5.0
 STALE = 15.0
@@ -100,12 +100,13 @@ def _drop() -> None:
 
 
 def _stand_down(wait: float) -> None:
-    """Ask the holder to give the slot up and wait this long for it."""
+    """Ask the holder to stand down and wait this long for it, or until Kodi stops."""
     log("asking {0} to stand down, waiting up to {1:.0f}s".format(holder(), wait))
     _HOME.setProperty(_STOP, "1")
     until = time.time() + wait
     while time.time() < until and holder():
-        time.sleep(0.25)
+        if MONITOR.waitForAbort(0.25):
+            break
 
 
 def _write(name: str) -> None:

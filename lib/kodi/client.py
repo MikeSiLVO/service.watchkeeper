@@ -8,6 +8,7 @@ import xbmcaddon
 
 ADDON_ID = "service.watchkeeper"
 ADDON = xbmcaddon.Addon(ADDON_ID)
+MONITOR = xbmc.Monitor()
 
 _verbose = ADDON.getSettingBool("debug")
 
