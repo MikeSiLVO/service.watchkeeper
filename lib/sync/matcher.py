@@ -86,9 +86,10 @@ def merge_records(cursor: sqlite3.Cursor, candidates: List[int]) -> int:
             cursor.execute("UPDATE {0} SET media_id = ? WHERE media_id = ?".format(table),
                            (keeper, other))
         cursor.execute("UPDATE media SET parent = ? WHERE parent = ?", (keeper, other))
-        cursor.execute("INSERT OR IGNORE INTO rebuilt (media_id, stamp) "
-                       "SELECT ?, stamp FROM rebuilt WHERE media_id = ?", (keeper, other))
-        cursor.execute("DELETE FROM rebuilt WHERE media_id = ?", (other,))
+        for table in ("rebuilt", "merged"):
+            cursor.execute("UPDATE OR IGNORE {0} SET media_id = ? WHERE media_id = ?".format(table),
+                           (keeper, other))
+            cursor.execute("DELETE FROM {0} WHERE media_id = ?".format(table), (other,))
         cursor.execute("DELETE FROM media WHERE id = ?", (other,))
     return keeper
 

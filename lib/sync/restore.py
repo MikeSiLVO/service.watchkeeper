@@ -2,12 +2,13 @@
 
 from typing import Any, Callable, Dict, NamedTuple, Optional, Set
 
-from lib.data.database import (append_history, batch_rows, clear_rebuilt, group_fields, media_row,
-                               next_batch, note_dbid, read_state, record_group, stamp_now)
+from lib.data.database import (append_history, batch_rows, clear_merged, clear_rebuilt,
+                               group_fields, media_row, merged_groups, merged_items, next_batch,
+                               note_dbid, read_state, record_group, stamp_now)
 from lib.data.schema import VALUE_FIELDS
 from lib.kodi.client import log, request
 from lib.kodi.utilities import device_id
-from lib.sync.backup import list_items, read_details, short_file
+from lib.sync.backup import list_items, plain, read_details, short_file
 from lib.sync.matcher import find_by_ids, find_episode, ids_of, normalize_ids
 
 MAX_RATING = 10
@@ -400,31 +401,36 @@ def _record_undo(cursor: Any, media_id: int, groups: Dict[str, tuple],
                         batch, True)
 
 
-def restore_merged(cursor: Any, before: Dict[int, dict], batch: Optional[int] = None,
+def restore_merged(cursor: Any, batch: Optional[int] = None,
                    on_step: Optional[Callable[[int, int, str], bool]] = None) -> Dict[str, int]:
-    """Restore merged changes where Kodi holds what we held; count records with no library id."""
+    """Restore merged changes item by item, clearing marks; count records with no library id."""
     counts = {"restored": 0, "checked": 0, "unplaced": 0}
-    for index, (media_id, groups) in enumerate(before.items()):
-        if on_step and not on_step(index, len(before), ""):
+    waiting = merged_items(cursor)
+    for index, media_id in enumerate(waiting):
+        if on_step and not on_step(index, len(waiting), ""):
             break
         counts["checked"] += 1
-        item = media_row(cursor, media_id)
-        if not item:
-            continue
-        if not item[1]:
+        groups = merged_groups(cursor, media_id)
+        kind, dbid = media_row(cursor, media_id) or ("", None)
+        if not dbid:
             counts["unplaced"] += 1
-            continue
-        kind, dbid = item
-        details = read_details(kind, dbid)
-        if not details or find_record(cursor, kind, details) != media_id:
-            continue
-        changes = _merged_changes(cursor, kind, media_id, details, groups)
-        if _write(cursor, kind, dbid, media_id, details, changes, batch):
+        elif _write_merged(cursor, kind, dbid, media_id, groups, batch):
             counts["restored"] += 1
+        clear_merged(cursor, media_id, groups)
         cursor.connection.commit()
     log("restored {0} of {1} items another install changed, {2} still to find in the library"
         .format(counts["restored"], counts["checked"], counts["unplaced"]))
     return counts
+
+
+def _write_merged(cursor: Any, kind: str, dbid: int, media_id: int, groups: Dict[str, tuple],
+                  batch: Optional[int]) -> Optional[str]:
+    """Write one item's merged changes, unless its library id is gone or now another title's."""
+    details = read_details(kind, dbid)
+    if not details or find_record(cursor, kind, details) != media_id:
+        return None
+    changes = _merged_changes(cursor, kind, media_id, details, groups)
+    return _write(cursor, kind, dbid, media_id, details, changes, batch)
 
 
 def _merged_changes(cursor: Any, kind: str, media_id: int, details: Dict[str, Any],
@@ -439,22 +445,13 @@ def _merged_changes(cursor: Any, kind: str, media_id: int, details: Dict[str, An
         if group == "resume_changed" and not _resume_belongs_here(record, kind, details, None):
             continue
         values = _values_from_row(group, row)
-        wanted = _plain(group, values)
-        current = _plain(group, _values_from_details(group, details))
+        wanted = plain(group, values)
+        current = plain(group, _values_from_details(group, details))
         # Kodi holding anything else is a change we have not seen yet
-        if current == wanted or current != _plain(group, held) or not _in_range(group, values):
+        if current == wanted or current != plain(group, held) or not _in_range(group, values):
             continue
         changes.update(_params_from_row(group, row))
     return changes
-
-
-def _plain(group: str, values: tuple) -> tuple:
-    """Reduce one field group's values to what tells two states apart."""
-    if group == "playcount_changed":
-        return (values[0] or 0, values[1] or "")
-    if group == "resume_changed":
-        return (round(values[0] or 0),)
-    return (values[0] or 0,)
 
 
 def _in_range(group: str, values: tuple) -> bool:

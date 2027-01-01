@@ -3,8 +3,8 @@
 import json
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from lib.data.database import (clear_rebuilt, is_rebuilt, read_state, record_group,
-                               record_prior_state, stamp_now)
+from lib.data.database import (clear_merged, clear_rebuilt, is_rebuilt, merged_groups, read_state,
+                               record_group, record_prior_state, stamp_now)
 from lib.kodi.client import log, request
 from lib.kodi.utilities import device_id
 from lib.sync.matcher import (find_by_ids, normalize_ids, resolve_episode,
@@ -167,12 +167,17 @@ def _dbid_changed(cursor: Any, media_id: int, dbid: int) -> bool:
 
 def _record_fields(cursor: Any, kind: str, media_id: int, details: Dict[str, Any], when: int,
                    device: str, trust_empty: bool = True, source: str = "capture") -> None:
-    """Record the field groups this type has. An empty value replaces held data only if trusted."""
+    """Record field groups, not untrusted empties or values a merge replaced; clear stale marks."""
     stored = read_state(cursor, media_id)
+    waiting = merged_groups(cursor, media_id)
     first = not stored
     # a first capture is a change only when it carries data seen live
     seeded = first and source == "sweep"
     for group, values, empty in _groups_to_record(kind, details, {} if trust_empty else stored):
+        if group in waiting:
+            if plain(group, values) == plain(group, waiting[group]):
+                continue
+            clear_merged(cursor, media_id, (group,))
         record_prior_state(cursor, media_id, group, values, stored, device)
         record_group(cursor, media_id, group, values, when, device, source,
                      baseline=seeded or (first and empty))
@@ -196,6 +201,15 @@ def _groups_to_record(kind: str, details: Dict[str, Any],
     if rating or not held.get("userrating"):
         groups.append(("userrating_changed", (rating,), not rating))
     return groups
+
+
+def plain(group: str, values: tuple) -> tuple:
+    """Reduce one field group's values to what tells two states apart."""
+    if group == "playcount_changed":
+        return (values[0] or 0, values[1] or "")
+    if group == "resume_changed":
+        return (round(values[0] or 0),)
+    return (values[0] or 0,)
 
 
 def _clears_watched(details: Dict[str, Any], held: Dict[str, Any]) -> bool:

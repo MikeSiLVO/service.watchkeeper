@@ -78,6 +78,19 @@ SCHEMA = (
         stamp    INTEGER NOT NULL
     )
     """,
+    """
+    CREATE TABLE IF NOT EXISTS merged (
+        media_id        INTEGER NOT NULL REFERENCES media(id),
+        field_group     TEXT    NOT NULL,
+        playcount       INTEGER,
+        lastplayed      TEXT,
+        resume_position REAL,
+        resume_total    REAL,
+        resume_file     TEXT,
+        userrating      INTEGER,
+        PRIMARY KEY (media_id, field_group)
+    )
+    """,
     "CREATE INDEX IF NOT EXISTS idx_uniqueid_media ON uniqueid(media_id)",
     "CREATE INDEX IF NOT EXISTS idx_media_dbid ON media(media_type, dbid)",
     "CREATE INDEX IF NOT EXISTS idx_history_item ON history(media_id, id)",

@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from lib.data.schema import (STATE_FIELDS, STATE_GROUPS, SCHEMA_VERSION, VALUE_FIELDS,
                              apply_schema, schema_version)
@@ -227,6 +227,38 @@ def count_rebuilt(cursor: sqlite3.Cursor) -> int:
     """Count the items a rebuild marked and nothing has filled back yet."""
     cursor.execute("SELECT COUNT(*) FROM rebuilt")
     return cursor.fetchone()[0]
+
+
+def mark_merged(cursor: sqlite3.Cursor, media_id: int, group: str, values: tuple) -> None:
+    """Mark a merged change the library still lacks, keeping the first value it replaced."""
+    columns = ("media_id", "field_group") + dict(STATE_GROUPS)[group]
+    cursor.execute(
+        "INSERT OR IGNORE INTO merged ({0}) VALUES ({1})".format(
+            ", ".join(columns), ", ".join("?" * len(columns))
+        ),
+        (media_id, group) + tuple(values),
+    )
+
+
+def merged_items(cursor: sqlite3.Cursor) -> List[int]:
+    """List the items with merged changes the library still lacks."""
+    cursor.execute("SELECT DISTINCT media_id FROM merged ORDER BY media_id")
+    return [row[0] for row in cursor.fetchall()]
+
+
+def merged_groups(cursor: sqlite3.Cursor, media_id: int) -> Dict[str, tuple]:
+    """List what one item's merged changes replaced, by field group."""
+    cursor.execute(
+        "SELECT field_group, {0} FROM merged WHERE media_id = ?".format(", ".join(VALUE_FIELDS)),
+        (media_id,),
+    )
+    return {row[0]: tuple(group_fields(row[0], row[1:]).values()) for row in cursor.fetchall()}
+
+
+def clear_merged(cursor: sqlite3.Cursor, media_id: int, groups: Iterable[str]) -> None:
+    """Clear an item's merged marks for these field groups, leaving any others."""
+    cursor.executemany("DELETE FROM merged WHERE media_id = ? AND field_group = ?",
+                       [(media_id, group) for group in groups])
 
 
 def item_history(cursor: sqlite3.Cursor, media_id: int, limit: int = 50) -> list:

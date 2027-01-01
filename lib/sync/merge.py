@@ -7,7 +7,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import xbmcvfs
 
-from lib.data.database import advance_stamp, read_state, record_group, record_prior_state
+from lib.data.database import (advance_stamp, mark_merged, read_state, record_group,
+                               record_prior_state)
 from lib.data.schema import STATE_FIELDS, STATE_GROUPS
 from lib.kodi.client import log
 from lib.kodi.utilities import database_path, device_id
@@ -21,12 +22,10 @@ _SEEN = ("EXISTS (SELECT 1 FROM history h WHERE h.media_id = m.id AND h.field_gr
          "AND h.stamp = s.{0} AND h.source <> 'held')")
 
 
-def merge_database(cursor: Any, path: str,
-                   batch: Optional[int] = None) -> Tuple[Dict[str, int], Dict[int, dict]]:
-    """Take what another install recorded later than we did; return what each change replaced."""
+def merge_database(cursor: Any, path: str, batch: Optional[int] = None) -> Dict[str, int]:
+    """Merge what another install recorded later than we did, marking it for the library."""
     shows, held, ids = _read_store(path)
     counts = {"items": 0, "changed": 0, "new": 0}
-    before: Dict[int, dict] = {}
     ours_device = device_id()
     ours = _map_shows(cursor, shows, ids)
     newest = 0
@@ -51,10 +50,9 @@ def merge_database(cursor: Any, path: str,
                             "import", batch, baseline=not seen[group]):
                 counts["changed"] += 1
                 newest = max(newest, stamp)
-                before.setdefault(media_id, {}).setdefault(
-                    group, tuple(stored.get(field) for field in fields))
+                mark_merged(cursor, media_id, group, tuple(stored.get(field) for field in fields))
     advance_stamp(newest)
-    return counts, before
+    return counts
 
 
 def _map_shows(cursor: Any, shows: list, ids: Dict[int, Dict[str, str]]) -> Dict[int, int]:

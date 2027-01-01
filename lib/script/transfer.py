@@ -59,16 +59,16 @@ def _import(picked: str, incoming: str) -> None:
     try:
         with get_db() as cursor:
             batch = next_batch(cursor)
-            counts, before = merge_database(cursor, incoming, batch)
+            counts = merge_database(cursor, incoming, batch)
     except sqlite3.Error as error:
         log("{0} is not a watchkeeper backup: {1!r}".format(picked, error))
         notify(text(32043))
         return
     log("imported {0} changes across {1} items, {2} of them new to us, from {3}".format(
         counts["changed"], counts["items"], counts["new"], picked))
-    if before:
+    if counts["changed"]:
         with progress(text(32007)) as bar, get_db() as cursor:
             # records new to us have no library id yet, only a walk of the library finds them
-            if restore_merged(cursor, before, batch, bar.step)["unplaced"]:
+            if restore_merged(cursor, batch, bar.step)["unplaced"]:
                 restore_library(cursor, bar.step, batch=batch, filling=True)
     notify(text(32042).format(counts["changed"], counts["items"]))

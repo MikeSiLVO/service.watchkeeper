@@ -8,8 +8,8 @@ from typing import Callable, Dict, Tuple
 import xbmcaddon
 import xbmcvfs
 
-from lib.data.database import (copy_database, data_version, holds_same, new_connection,
-                               next_batch)
+from lib.data.database import (copy_database, data_version, get_db, holds_same, merged_items,
+                               new_connection, next_batch)
 from lib.kodi.client import ADDON_ID, log
 from lib.kodi.slot import SlotTaken, claim, holder, stopping
 from lib.kodi.utilities import database_path, device_id, new_device_id
@@ -28,7 +28,7 @@ _write_at = 0.0
 _version = 0
 _seen: Dict[str, Tuple[int, int]] = {}
 _own: Tuple[int, int] = (0, 0)
-_before: Dict[int, dict] = {}
+_waiting = False
 
 
 def note_change() -> None:
@@ -42,27 +42,27 @@ def keep_in_step(should_stop: Callable[[], bool], may_restore: Callable[[], bool
     global _write_at
     now = time.time()
     _check_folder(now)
-    if not _folder:
-        return False
     fill = False
-    if _before and not should_stop() and not holder() and may_restore():
+    if _waiting and not should_stop() and not holder() and may_restore():
         fill = _restore_theirs(should_stop)
-    if _write_at and now >= _write_at:
+    if _folder and _write_at and now >= _write_at:
         _write_at = 0.0 if _write_ours(_folder) else now + CHECK_INTERVAL
     return fill
 
 
 def _check_folder(now: float) -> None:
-    """Check the shared folder when due: reset on a new one, read theirs, note store writes."""
-    global _folder, _next_check, _write_at, _version, _own
+    """Check when due: note unfinished merges, reset on new folder, merge theirs, note writes."""
+    global _folder, _next_check, _write_at, _version, _own, _waiting
     if now < _next_check:
         return
     _next_check = now + CHECK_INTERVAL
+    # an import cut short leaves some even with syncing off
+    with get_db() as cursor:
+        _waiting = bool(merged_items(cursor))
     folder = _shared_folder()
     if folder != _folder:
         _folder, _write_at, _own = folder, now, (0, 0)
         _seen.clear()
-        _before.clear()
     if not _folder:
         return
     _read_theirs(_folder)
@@ -128,7 +128,8 @@ def _mark(path: str) -> Tuple[int, int]:
 
 
 def _merge_file(path: str) -> bool:
-    """Merge one install's file and hold what it changed for restoring; False to try it again."""
+    """Merge one install's file, leaving its changes waiting to restore; False to try it again."""
+    global _waiting
     from lib.sync.merge import discard, local_copy, merge_database
 
     incoming = local_copy(path)
@@ -137,7 +138,7 @@ def _merge_file(path: str) -> bool:
     connection = new_connection()
     try:
         cursor = connection.cursor()
-        counts, before = merge_database(cursor, incoming, next_batch(cursor))
+        counts = merge_database(cursor, incoming, next_batch(cursor))
         connection.commit()
     except sqlite3.Error as error:
         log("could not merge {0}: {1!r}".format(path, error))
@@ -148,26 +149,22 @@ def _merge_file(path: str) -> bool:
         discard(incoming)
     log("merged {0} changes across {1} items, {2} of them new to us, from {3}".format(
         counts["changed"], counts["items"], counts["new"], path))
-    for media_id, groups in before.items():
-        held = _before.setdefault(media_id, {})
-        for group, values in groups.items():
-            held.setdefault(group, values)
     if counts["changed"]:
+        _waiting = True
         note_change()
     return True
 
 
 def _restore_theirs(should_stop: Callable[[], bool]) -> bool:
     """Restore what other installs changed; True when records new to this library need a fill."""
+    global _waiting
     connection = new_connection()
     try:
         with claim(SYNCING):
             cursor = connection.cursor()
-            counts = restore_merged(cursor, _before, next_batch(cursor),
+            counts = restore_merged(cursor, next_batch(cursor),
                                     lambda *_: not (should_stop() or stopping()))
-            connection.commit()
-        if counts["checked"] == len(_before):
-            _before.clear()
+            _waiting = bool(merged_items(cursor))
         return counts["unplaced"] > 0
     except SlotTaken as taken:
         log("not restoring merged changes, {0} is writing".format(taken))
